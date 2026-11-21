@@ -45,6 +45,7 @@ header.top p{margin:0;color:var(--muted)}
 .layout{display:grid;grid-template-columns:1fr;gap:18px;max-width:1700px;margin:0 auto}
 @media (min-width:760px){
   .layout{grid-template-columns:minmax(0,1.3fr) minmax(300px,1fr);align-items:start}
+  .layout.noschem{grid-template-columns:minmax(0,1fr)}
   .side{height:calc(100vh - 86px);min-height:420px;overflow:hidden}
   .side #liveSide,.side #chBody{flex:1 1 0;min-height:0}
   .side ol.seq{max-height:19vh;overflow:auto;flex:0 0 auto}
@@ -54,6 +55,31 @@ header.top p{margin:0;color:var(--muted)}
   .side #ladder svg,.side #chDiagram svg{height:100%;width:100%}
 }
 .bench{min-width:0;display:flex;flex-direction:column;gap:10px}
+.layout.noschem{max-width:none}
+.layout.noschem #sideCard{display:none}
+.layout.noschem #board{max-height:calc(100vh - 160px)}
+/* Projector mode: no page header, full-screen, board as large as the screen allows */
+body.present{padding-block:6px}
+body.present header.top{display:none}
+body.present .bench>.hint{display:none}
+body.present .layout{max-width:none;gap:12px}
+body.present #board{max-height:calc(100vh - 150px)}
+body.present .layout.noschem #board{max-height:calc(100vh - 104px)}
+@media (min-width:760px){body.present .side{height:calc(100vh - 14px)}}
+body.present .side h2{font-size:20px}
+body.present .side ol.seq{font-size:16px}
+@media (min-width:1000px){   /* schematic hidden: board takes the full height, controls move to a column beside it */
+  .layout.noschem .bench{display:grid;grid-template-columns:minmax(0,1fr) minmax(210px,250px);column-gap:14px;row-gap:10px;align-items:start}
+  .layout.noschem .boardbox{grid-column:1;grid-row:1 / span 8}
+  .layout.noschem .bench>*:not(.boardbox){grid-column:2}
+  .layout.noschem #board{max-height:calc(100vh - 76px)}
+  body.present .layout.noschem #board{max-height:calc(100vh - 14px)}
+  .layout.noschem .deck select{flex-basis:100%}
+  .layout.noschem .deck .btn,.layout.noschem .toolbar .btn{flex:1 1 auto}
+}
+.side{position:relative}
+.hideside{position:absolute;top:8px;right:10px;z-index:2;padding:3px 9px!important;font-size:13px!important}
+.side>#liveSide>.ladhead2:first-child,.side>#chBody>.chcap{padding-right:74px}
 .boardbox{display:flex;justify-content:center;max-width:100%}
 .boardbox.zoomed{display:block;overflow:auto;-webkit-overflow-scrolling:touch;max-height:calc(100vh - 150px);border:2px solid var(--accent);border-radius:8px}
 .boardbox.zoomed #board{max-height:none!important}
@@ -305,6 +331,8 @@ ol.wires button:hover{color:var(--danger);border-color:var(--danger)}
       <button class="btn" id="btnPower" type="button">Main switch off</button>
       <button class="btn" id="btnZoom" type="button" aria-pressed="false">Zoom board 1×</button>
       <button class="btn" id="btnLock" type="button" aria-pressed="false">Lock pushbuttons: off</button>
+      <button class="btn" id="btnSchem" type="button" aria-pressed="false">Hide schematic</button>
+      <button class="btn" id="btnPresent" type="button" aria-pressed="false">Projector mode</button>
       <button class="btn" id="btnHelp" type="button">Touch help</button>
     </div>
     <div class="stepbar" id="stepBar" hidden>
@@ -320,6 +348,7 @@ ol.wires button:hover{color:var(--danger);border-color:var(--danger)}
   </section>
 
   <section class="card ladder side" id="sideCard">
+    <button class="btn hideside" id="btnSchem2" type="button" title="Hide the schematic and let the board fill the screen">Hide ✕</button>
     <div id="liveSide">
       <div class="ladhead2"><h2>Sequence of operation</h2>
         <select id="seqPractice" class="seqsel" aria-label="Sequence practice">
@@ -1152,7 +1181,29 @@ function distEnd(seq){const n=seq.length;
 function toRungs(x){const seq=distEnd(toSeq(x));if(seq.length===1&&seq[0].par)return seq[0].par.map(distEnd);return [seq];}
 
 let LAD=null;
+/* Control circuit drawing rule: stop buttons (N.C. pushbuttons) and interlocking (N.C. relay) contacts are drawn
+   first, on the left; loads on the right. Only a pure series chain is reordered, so the circuit is electrically the same. */
+const ordCat=e=>{if(e.t==='lgap')return 0;if(e.t==='rail'||e.t==='gap')return 4;if(e.par)return e.par.every(endsT)?4:2;
+  if(e.t==='pbnc'||e.t==='nc')return 1;if(e.t==='coil'||e.t==='lamp')return 3;return 2;};
+const elName=e=>e.par?'the start/holding branch':e.label;
+function safetyFirst(seq,moved){
+  seq.forEach(e=>{if(e.par)e.par.forEach(b=>safetyFirst(b,moved));});
+  const cats=seq.map(ordCat);
+  if(moved)for(let i=0;i<seq.length;i++)if(cats[i]===2)for(let j=i+1;j<seq.length;j++)if(cats[j]===1)moved.push([elName(seq[j]),elName(seq[i])]);
+  const idx=seq.map((e,i)=>i).sort((a,b)=>cats[a]-cats[b]||a-b);
+  const out=idx.map(i=>seq[i]);seq.length=0;out.forEach(e=>seq.push(e));return seq;
+}
+const ORDER_SEEN=new Set();
+function orderTip(moved){
+  const fresh=moved.filter(([a,b])=>!ORDER_SEEN.has(a+'|'+b));moved.forEach(([a,b])=>ORDER_SEEN.add(a+'|'+b));
+  if(!fresh.length||S.step||S.loadingPreset||(CH&&CH.mode!=='seq'&&el('chHide').checked))return;
+  const list=fresh.map(([a,b])=>`<li><b>${a}</b> is wired after <b>${b}</b>.</li>`).join('');
+  setTimeout(()=>{if(warnOpen)return;showModal('info','Safety devices are drawn on the left',
+    `<ul class="tips">${list}</ul><p>The ladder diagram shows ${fresh.length>1?'them':'it'} on the <b>left</b>, ahead of the start button and holding contacts.</p>`+
+    `<p>Electrically nothing changes: in a series circuit the order of the devices doesn't change how the circuit works. But stop buttons and interlocking contacts are <b>safety devices</b>, so on a ladder diagram they always go first, before anything else in the rung.</p>`);},150);
+}
 function buildLadder(){
+  const moved=[];
   const P={};for(const id in J)P[id]=id;
   const find=x=>{while(P[x]!==undefined&&P[x]!==x){P[x]=P[P[x]];x=P[x];}return x;};
   const uni=(a,b)=>{a=find(a);b=find(b);if(a!==b)P[b]=a;};
@@ -1212,7 +1263,7 @@ function buildLadder(){
     const x=reduceSP(E,LT,'Z');
     if(!x){bad=true;continue;}
     const o=Math.min(...[...ce].map(e=>e.x.o));
-    toRungs(x).forEach((r,i)=>sec[place].push({r,o:o+i*1e-3}));
+    toRungs(x).forEach((r,i)=>{if(place==='control')safetyFirst(r,moved);sec[place].push({r,o:o+i*1e-3});});
   }
   if(bad)warns.push('Part of this wiring cannot be drawn as simple ladder rungs (for example, a bridge connection between two branches).');
   const refs=['sup120','sup24','f120','f24'];const walk=seq=>seq.forEach(e=>{if(e.par)e.par.forEach(walk);else if(e.ref)refs.push(e.ref);});
@@ -1221,6 +1272,7 @@ function buildLadder(){
   for(const c of S.cords){const n=find(c.a);
     wireSys[c.id]=(n===H120||n===N120)?'power':(n===H24||n===C24)?'control':nodeSys.get(n)||nodeSys.get(find(c.b))||'';}
   LAD={sec,warns,refs,wireSys};
+  if(moved.length)orderTip(moved);
 }
 const WID={rail:0,gap:30,lgap:26,term:52};
 const elW=e=>WID[e.t]!==undefined?WID[e.t]:76;
@@ -1266,9 +1318,9 @@ function ladderDiagram(power,control,emp){
       if(e.t==='lgap'){open(x+12,y,false);line(x+17,y,x+26,y);x+=26;continue;}
       if(isLoad(e)&&i===seq.length-2&&seq[i+1].t==='rail'){line(x,y,x1-64,y);elm(e,x1-64,y);if(x1===Rr)dot(Rr,y);return;}
       if(e.par){
-        if(last&&e.par.every(endsT)){let yb=y,ly=y;e.par.forEach((b,k)=>{ly=yb;lay(b,x,x1,yb);if(startsLive(b))dot(x,yb);yb+=Hs(b)*ROW;});line(x,y,x,ly);return;}
+        if(last&&e.par.every(endsT)){let yb=y,ly=y;e.par.forEach((b,k)=>{ly=yb;lay(b,x,x1,yb);if(startsLive(b)&&(x===L||k<e.par.length-1))dot(x,yb);yb+=Hs(b)*ROW;});line(x,y,x,ly);return;}  // bottom corner is a bend, not a node
         const wd=natW(e);let yb=y,ly=y;
-        e.par.forEach((b,k)=>{ly=yb;lay(b,x,x+wd,yb);if(startsLive(b))dot(x,yb);dot(x+wd,yb);yb+=Hs(b)*ROW;});
+        e.par.forEach((b,k)=>{ly=yb;lay(b,x,x+wd,yb);if(k<e.par.length-1){if(startsLive(b))dot(x,yb);dot(x+wd,yb);}else if(x===L&&startsLive(b))dot(x,yb);yb+=Hs(b)*ROW;});
         line(x,y,x,ly);line(x+wd,y,x+wd,ly);x+=wd;continue;}
       elm(e,x,y);if(elW(e)>64)line(x+64,y,x+elW(e),y);x+=elW(e);
     }
@@ -1543,6 +1595,7 @@ function showChResult(ok,html){const r=el(CH&&CH.mode==='seq'?'seqResult':'chRes
 function renderChallenge(){
   if(!CH||CH.mode==='seq'){el('chBody').hidden=true;return;}
   el('chBody').hidden=false;el('chTitle').textContent='Wire this circuit: '+CH.spec.title;
+  CH.spec.control.forEach(r=>safetyFirst(r));
   STATIC=true;try{el('chDiagram').innerHTML=ladderDiagram(CH.spec.power,CH.spec.control,['No power circuit in this diagram','No control circuit in this diagram: leave the 24 V side unwired']);}finally{STATIC=false;}
 }
 function applyHide(){el('liveSide').hidden=!!(CH&&CH.mode!=='seq'&&el('chHide').checked);}
@@ -1617,7 +1670,7 @@ el('chHide').addEventListener('change',applyHide);
 const ORDER=['blank','basics','relay','four','uvr','uvp','interlock','double'];
 function loadPreset(key,silent,step){
   const P=PRESETS[key];S.preset=key;S.modified=false;S.sel=null;pending=null;drawTemp(null);
-  S.cords=[];if(!step)P.cords.forEach(([a,b,c])=>addCord(a,b,c));
+  S.cords=[];S.loadingPreset=true;try{if(!step)P.cords.forEach(([a,b,c])=>addCord(a,b,c));}finally{S.loadingPreset=false;}
   for(let i=1;i<=4;i++){S.pb[i].maint=!!(P.pbMaint&&P.pbMaint.includes(i));S.pb[i].locked=false;S.pb[i].held=false;}
   el('preset').value=key;el('about').textContent=P.about;
   el('seq').innerHTML=P.seq.map(x=>`<li>${x}</li>`).join('');el('tryit').innerHTML=P.tryit.map(x=>`<li>${x}</li>`).join('');
@@ -1666,6 +1719,25 @@ function touchHelp(){showModal('info','Using the trainer on a tablet or phone',`
   <li>A <b>tablet</b> works best. On a phone, use Zoom board 3× and turn the phone sideways.</li></ul>
   <p class="hint">Open this again any time with <b>Touch help</b> under the board.</p>`);}
 el('btnHelp').addEventListener('click',touchHelp);
+let fsByUs=false;
+function setPresent(on){
+  S.present=on;document.body.classList.toggle('present',on);
+  el('btnPresent').textContent=on?'Exit projector mode':'Projector mode';el('btnPresent').setAttribute('aria-pressed',on);
+  const d=document;
+  try{
+    if(on&&!d.fullscreenElement&&d.documentElement.requestFullscreen){d.documentElement.requestFullscreen().then(()=>{fsByUs=true;}).catch(()=>{});}
+    if(!on&&d.fullscreenElement&&fsByUs){d.exitFullscreen().catch(()=>{});fsByUs=false;}
+  }catch(e){}
+  scrollTo(0,0);LAD=null;ladderSig=null;
+  if(on)log('Projector mode on: page header hidden, board enlarged. Press Exit projector mode (or Esc) to leave.','');
+}
+document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement&&fsByUs){fsByUs=false;if(S.present)setPresent(false);}});
+el('btnPresent').addEventListener('click',()=>setPresent(!S.present));
+function setSchem(hidden){S.schemHidden=hidden;el('trainerPage').classList.toggle('noschem',hidden);
+  el('btnSchem').textContent=hidden?'Show schematic':'Hide schematic';el('btnSchem').setAttribute('aria-pressed',hidden);
+  if(!hidden){LAD=null;ladderSig=null;renderLadder();}}
+el('btnSchem').addEventListener('click',()=>setSchem(!S.schemHidden));
+el('btnSchem2').addEventListener('click',()=>setSchem(true));
 if(!TOUCH)el('btnHelp').hidden=true;
 el('btnDel').addEventListener('click',()=>{if(S.sel!=null)delCord(S.sel);});
 el('btnClear').addEventListener('click',()=>{S.cords=[];S.sel=null;S.modified=true;S.step=null;wiringChanged();renderCords();save();log('All cords removed.','');});
